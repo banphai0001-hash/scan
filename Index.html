@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>สแกนลงทะเบียน</title>
+<style>
+  *{box-sizing:border-box}
+  [hidden]{display:none!important}
+  body{margin:0;background:#F1F6EF;color:#1F2A22;font-family:Sarabun,"Noto Sans Thai",sans-serif;font-size:18px}
+  header{background:#146B34;color:#fff;padding:12px 16px;font-weight:700}
+  header small{display:block;font-weight:400}
+  main{max-width:520px;margin:0 auto;padding:14px}
+  button{font:inherit;display:block;width:100%;border:0;border-radius:14px;padding:14px;margin:8px 0;background:#146B34;color:#fff;font-weight:700;cursor:pointer}
+  #cam{width:100%;border-radius:14px;overflow:hidden}
+  .msg{border-radius:14px;padding:14px;margin:10px 0;font-weight:700;text-align:center;background:#E3F3DB}
+  .msg.warn{background:#FFF3CD}.msg.bad{background:#FBE0DE}
+  .who{font-size:1.4rem}
+  .face{width:120px;height:150px;object-fit:cover;border-radius:10px;display:block;margin:0 auto 8px}
+  #qn{text-align:center;color:#5F7266;margin:6px 0}
+  .item{background:#fff;border-radius:12px;padding:8px 12px;margin:6px 0}
+</style>
+</head>
+<body>
+<header><span id="title">สแกนลงทะเบียน</span><small id="sub"></small></header>
+<main>
+  <button id="start" hidden>📷 เปิดกล้อง</button>
+  <div id="cam"></div>
+  <div id="qn"></div>
+  <div id="res"></div>
+  <div id="recent"></div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+<script>
+var P = new URLSearchParams(location.hash.slice(1)), API = P.get('a') || '', KEY = P.get('k') || '';
+var QUE = [], SENDING = false, LAST = '', AT = 0, AC = null, DEAD = false;
+function $(id) { return document.getElementById(id); }
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+function fail(m) { $('res').innerHTML = '<div class="msg bad">' + esc(m) + '</div>'; }
+function api(d) {
+  d.k = KEY;
+  /* ส่งเป็นข้อความธรรมดา เพื่อให้เรียกข้ามโดเมนไป Apps Script ได้ */
+  return fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(d) })
+    .then(function (r) { return r.json(); })
+    .then(function (j) { if (j.ok) return j.v; var e = new Error(j.error); e.server = true; throw e; });
+}
+function beep(freq, len) {
+  try {
+    var o = AC.createOscillator(), g = AC.createGain();
+    o.frequency.value = freq; g.gain.value = .18; o.connect(g); g.connect(AC.destination); o.start(); o.stop(AC.currentTime + len);
+  } catch (e) {}
+}
+function queueMsg() { $('qn').textContent = DEAD ? '' : (QUE.length ? '⏳ กำลังบันทึก ' + QUE.length + ' รายการ' : 'พร้อมสแกนใบถัดไป'); }
+function scanned(raw) {
+  if (DEAD) return;
+  raw = String(raw || '').trim();
+  var now = Date.now(), same = raw === LAST && now - AT < 4000;
+  LAST = raw; AT = now;                       // ถือบัตรใบเดิมค้างไว้จะไม่บันทึกซ้ำ
+  if (!raw || same || QUE.some(function (x) { return x.raw === raw; })) return;
+  if (navigator.vibrate) navigator.vibrate(60);
+  QUE.push({ raw: raw, tries: 0 }); queueMsg(); pump();
+}
+function pump() {
+  if (SENDING || !QUE.length) return;
+  SENDING = true;
+  var it = QUE[0];
+  var done = function () { SENDING = false; queueMsg(); pump(); };
+  api({ op: 'check', raw: it.raw }).then(function (r) { QUE.shift(); show(r); done(); }).catch(function (e) {
+    if (e.server && e.message.indexOf('SESSION') === 0) { DEAD = true; QUE = []; SENDING = false; queueMsg(); return fail(e.message.replace(/^SESSION:\s*/, '')); }
+    if (++it.tries < 2) return setTimeout(done, 800);
+    QUE.shift(); LAST = ''; beep(200, .4); fail('บันทึกไม่สำเร็จ สแกนบัตรนั้นอีกครั้ง' + (e.server ? ': ' + e.message : ' (ตรวจอินเทอร์เน็ต)')); done();
+  });
+}
+function show(r) {
+  var t = { ok: ['', '✅ ลงทะเบียนแล้ว'], dup: ['warn', 'ลงทะเบียนไปแล้ว'], unknown: ['bad', 'ไม่พบในทะเบียน'], invalid: ['bad', 'รหัสไม่ถูกต้อง'], closed: ['bad', 'กิจกรรมนี้ปิดแล้ว'], inactive: ['bad', 'สถานะไม่ได้ใช้งาน'] }[r.status] || ['bad', r.status];
+  beep(r.status === 'ok' ? 1100 : (r.status === 'dup' ? 600 : 200), r.status === 'ok' ? .15 : .35);
+  $('res').innerHTML = '<div class="msg ' + t[0] + '"><img class="face" hidden alt="">' + t[1] + (r.name ? '<br><span class="who">' + esc(r.name) + '</span>' : '') + (r.temple ? '<br>' + esc(r.temple) : '') + '</div>';
+  if (r.status === 'ok') $('recent').insertAdjacentHTML('afterbegin', '<div class="item">✅ ' + esc(r.name) + '</div>');
+  if (r.hasPhoto) {
+    var img = $('res').querySelector('img');
+    api({ op: 'photo', code: r.code }).then(function (p) { if (p.photo) { img.src = p.photo; img.hidden = false; } }).catch(function () {});
+  }
+}
+function startCamera() {
+  $('start').hidden = true;
+  try { AC = AC || new (window.AudioContext || window.webkitAudioContext)(); AC.resume(); } catch (e) {}
+  if (!window.Html5Qrcode) return fail('โหลดตัวอ่านรหัสไม่สำเร็จ ตรวจอินเทอร์เน็ตแล้วเปิดใหม่');
+  var F = Html5QrcodeSupportedFormats;
+  new Html5Qrcode('cam', { formatsToSupport: [F.QR_CODE, F.CODE_128], experimentalFeatures: { useBarCodeDetectorIfSupported: true }, verbose: false })
+    .start({ facingMode: 'environment' }, { fps: 10, qrbox: function (w, h) { return { width: Math.floor(w * .9), height: Math.floor(h * .7) }; } }, scanned, function () {})
+    .catch(function (e) {
+      $('start').hidden = false;
+      fail(/ Line\//i.test(navigator.userAgent) ? 'เปิดกล้องไม่ได้ในแอป LINE กรุณาเปิดใน Chrome หรือ Safari' : 'เปิดกล้องไม่ได้ กรุณาอนุญาตให้ใช้กล้อง (' + (e && e.name || e) + ')');
+    });
+}
+$('start').onclick = startCamera;
+if (!/^https:\/\/script\.google\.com\/(a\/)?macros\/[^?#]+\/exec$/.test(API) || !KEY) fail('เปิดหน้านี้จากปุ่ม "สแกนด้วยกล้อง" ในระบบลงทะเบียน');
+else api({ op: 'info' }).then(function (i) {
+  $('title').textContent = i.title; $('sub').textContent = i.office; $('start').hidden = false; queueMsg();
+}).catch(function (e) { fail(e.server ? e.message.replace(/^SESSION:\s*/, '') : 'ติดต่อระบบไม่ได้ ตรวจอินเทอร์เน็ตแล้วเปิดใหม่'); });
+</script>
+</body>
+</html>
